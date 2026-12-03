@@ -1,5 +1,11 @@
 # lan-kit
 
+<!-- visual:start -->
+<p align="center">
+  <img src="assets/readme/card.svg" alt="lan-kit — The shared LAN core: a local room with a real-time channel over Server-Sent Events and POST." width="100%">
+</p>
+<!-- visual:end -->
+
 [![live](https://img.shields.io/badge/live-online-22c55e)](https://drsamonline.github.io/lan-kit/)
 [![test](https://github.com/drsamonline/lan-kit/actions/workflows/test.yml/badge.svg)](https://github.com/drsamonline/lan-kit/actions/workflows/test.yml)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE)
