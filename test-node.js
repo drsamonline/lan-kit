@@ -196,6 +196,79 @@ const wait = (ms) => new Promise(r => setTimeout(r, ms));
   ok("health returns the host's own reply", healthy && healthy.room === "scan-me" && healthy.ok === true);
   await live.close();
 
+
+  /* ---------- files: send a file to the room ---------- */
+  /* The transport is text; a file is bytes. These assert the whole path — upload,
+     the message the room receives, a byte-identical download — plus the three
+     refusals that keep a laptop's memory intact. */
+  const fileHost = createHost({ room: "files", app: "files", pin: "9", maxFileBytes: 4096, maxFileTotal: 6000 });
+  const fport = await fileHost.listen(0);
+  const fbase = `http://127.0.0.1:${fport}`;
+
+  function upload(headers, body) {
+    return new Promise((resolve) => {
+      const req = http.request(fbase + "/file", { method: "POST", headers }, (res) => {
+        let b = ""; res.on("data", (c) => b += c); res.on("end", () => resolve({ status: res.statusCode, body: b }));
+      });
+      req.on("error", () => resolve({ status: 0, body: "" }));
+      req.end(body);
+    });
+  }
+  function download(id) {
+    return new Promise((resolve) => {
+      http.get(fbase + "/file/" + id, (res) => {
+        const chunks = []; res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
+      }).on("error", () => resolve({ status: 0, headers: {}, buf: Buffer.alloc(0) }));
+    });
+  }
+
+  const payload = Buffer.from("a file, with bytes that are not text: \u0000\u0001\u0002 and a tail\n");
+  const noPinFile = await upload({ "X-File-Name": "x.bin" }, payload);
+  ok("a file without the room PIN is refused", noPinFile.status === 403);
+
+  const heard = [];
+  const listening = get(fbase + "/events", (buf) => {
+    buf.split("\n").forEach((line) => {
+      if (line.indexOf("data: ") === 0 && line.indexOf('"type":"file"') !== -1) heard.push(line);
+    });
+  });
+  await wait(120);
+
+  const up = await upload({ "X-Room-Pin": "9", "X-File-Name": encodeURIComponent("quarterly report.bin"), "Content-Type": "application/octet-stream" }, payload);
+  ok("a file uploads", up.status === 200 && JSON.parse(up.body).ok === true);
+  const upId = JSON.parse(up.body).id;
+
+  const down = await download(upId);
+  ok("it downloads byte for byte", down.status === 200 && Buffer.compare(down.buf, payload) === 0);
+  ok("with its name and type", down.headers["content-type"] === "application/octet-stream"
+     && decodeURIComponent(String(down.headers["content-disposition"])).indexOf("quarterly report.bin") !== -1);
+
+  await wait(200);
+  ok("the room hears a file message naming it", heard.length > 0 && heard.join("").indexOf(upId) !== -1);
+
+  const listing = await json(fbase + "/files");
+  ok("the host lists what it holds", listing.files.length === 1 && listing.files[0].id === upId);
+  ok("and says what the caps are", listing.maxFileBytes === 4096 && listing.maxFileTotal === 6000);
+
+  ok("an unknown id is a 404", (await download("nope")).status === 404);
+
+  const tooBig = await upload({ "X-Room-Pin": "9", "X-File-Name": "big.bin" }, Buffer.alloc(5000, 65));
+  ok("a file over the cap is refused with 413", tooBig.status === 413 && JSON.parse(tooBig.body).error === "too big");
+
+  const empty = await upload({ "X-Room-Pin": "9", "X-File-Name": "empty.bin" }, Buffer.alloc(0));
+  ok("an empty upload is refused", empty.status === 400);
+
+  /* two 3,000-byte files in a 6,000-byte store: the third evicts the first */
+  await upload({ "X-Room-Pin": "9", "X-File-Name": "b.bin" }, Buffer.alloc(3000, 66));
+  await upload({ "X-Room-Pin": "9", "X-File-Name": "c.bin" }, Buffer.alloc(3000, 67));
+  const afterEviction = await json(fbase + "/files");
+  ok("the store evicts the oldest to stay inside its cap",
+     afterEviction.files.length === 2 && afterEviction.total <= 6000);
+  ok("and the evicted one is gone", (await download(upId)).status === 404);
+  listening.catch(() => {});
+  await fileHost.close();
+
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail) { console.log("\nFailures:\n  - " + fails.join("\n  - ")); }
   process.exit(fail ? 1 : 0);

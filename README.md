@@ -56,6 +56,26 @@ c.send("a bare string is a message too");
 URL for the current LAN (and still works from `file://`, where there is no hostname);
 `Lan.health(url)` asks a host who it is; `Lan.scan()` looks for rooms on the subnet.
 
+### Sending a file to the room
+
+A message is text; a photo, a PDF or a spreadsheet is bytes, and base64 inside the
+replayed history would be the wrong shape. So the bytes go to the host once and the
+room gets a small message naming them:
+
+```js
+c.sendFile(file);                       // File, Blob, string or ArrayBuffer
+c.sendFile(bytes, { name: "report.pdf", type: "application/pdf" });
+
+// in onMessage: { type: "file", id, name, mime, size, url }
+img.src = c.fileUrl(m.id);              // anyone in the room can fetch it
+```
+
+Bounded, because this runs in memory on somebody's laptop: one file is capped
+(`maxFileBytes`, 8 MB by default), the store is capped (`maxFileTotal`, 32 MB) and the
+oldest file is evicted first. Over the cap is `413 {"error":"too big"}`, an empty body
+is `400`, and the room's PIN is required on the upload (`X-Room-Pin`) exactly as it is
+on `/send` — a file is a message with weight, not a way round the door.
+
 ### Boards
 
 A client that names a board hears **that board plus the room-wide messages**. A
@@ -77,7 +97,7 @@ the value.
 
 ```
 node test-node.js
-42 passed, 0 failed
+54 passed, 0 failed
 ```
 
 Covers the transport (listen, SSE connect, client count, POST broadcast, the hello

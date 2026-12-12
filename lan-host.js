@@ -83,6 +83,36 @@ function createHost(opts) {
     return forBoard(b).length;
   }
 
+  /* ---------- files ----------
+     "Send a file to the room." A message is text; a photo, a PDF or a spreadsheet is
+     bytes, and putting them in the message would mean base64 inside the history the
+     host replays to every joiner. So the bytes go to the host once and the room gets
+     a small message that names them; anyone can then GET the file by id.
+
+     Bounded on purpose, because this runs in memory on somebody's laptop: one file
+     is capped (default 8 MB), the store is capped (default 32 MB) and the oldest file
+     is evicted first. Over the cap is a 413 with a sentence, not a broken socket. */
+  const maxFile = Math.max(0, Number(opts.maxFileBytes == null ? 8 * 1024 * 1024 : opts.maxFileBytes));
+  const maxFiles = Math.max(0, Number(opts.maxFileTotal == null ? 32 * 1024 * 1024 : opts.maxFileTotal));
+  const files = new Map();  // id -> { id, name, type, size, at, bytes }
+
+  function totalFileBytes() {
+    let total = 0;
+    files.forEach(function (f) { total += f.size; });
+    return total;
+  }
+
+  function evictToFit(need) {
+    while (files.size && totalFileBytes() + need > maxFiles) {
+      const oldest = files.keys().next().value;
+      files.delete(oldest);
+    }
+  }
+
+  function fileId() {
+    return "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
   const server = http.createServer(function (req, res) {
     const url = new URL(req.url, "http://localhost");
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -144,6 +174,83 @@ function createHost(opts) {
       return;
     }
 
+    if (url.pathname === "/file" && req.method === "POST") {
+      const pinGiven = String(req.headers["x-room-pin"] || "");
+      if (pin && pinGiven !== pin) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "pin" }));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      let refused = false;
+      req.on("data", function (c) {
+        size += c.length;
+        if (size > maxFile) {
+          refused = true;
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "too big", maxFileBytes: maxFile }));
+          req.resume();   /* drain the rest so the 413 is actually delivered: destroying
+                             the request here kills the socket mid-response and the next
+                             upload on a kept-alive connection fails with no status */
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on("end", function () {
+        if (refused) return;
+        if (!size) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "empty" }));
+          return;
+        }
+        const name = decodeURIComponent(String(req.headers["x-file-name"] || "file"));
+        const type = String(req.headers["content-type"] || "application/octet-stream");
+        evictToFit(size);
+        const id = fileId();
+        files.set(id, { id: id, name: name, type: type, size: size, at: Date.now(),
+                        bytes: Buffer.concat(chunks) });
+        const board = String(url.searchParams.get("board") || "");
+        broadcast({ type: "file", id: id, name: name, mime: type, size: size,
+                    url: "/file/" + id }, board);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, id: id, url: "/file/" + id, size: size }));
+      });
+      return;
+    }
+
+    if (url.pathname.indexOf("/file/") === 0 && req.method === "GET") {
+      const id = url.pathname.slice("/file/".length);
+      const file = files.get(id);
+      if (!file) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "no such file" }));
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": file.type,
+        "Content-Length": file.size,
+        "Content-Disposition": 'inline; filename="' + file.name.replace(/"/g, "") + '"',
+        "Cache-Control": "no-store",
+      });
+      res.end(file.bytes);
+      return;
+    }
+
+    if (url.pathname === "/files") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        files: Array.from(files.values()).map(function (f) {
+          return { id: f.id, name: f.name, mime: f.type, size: f.size, at: f.at };
+        }),
+        total: totalFileBytes(),
+        maxFileBytes: maxFile,
+        maxFileTotal: maxFiles,
+      }));
+      return;
+    }
+
     if (url.pathname === "/" || url.pathname === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, room: room, app: app, pin: !!pin, clients: clients.size }));
@@ -165,6 +272,7 @@ function createHost(opts) {
     broadcast: broadcast,
     snapshot: snapshot,
     onMessage: function (h) { handlers.push(h); },
+    files: function () { return Array.from(files.values()); },
     clients: function () { return clients.size; },
     close: function () {
       for (const res of Array.from(clients.keys())) { try { res.end(); } catch (e) {} }

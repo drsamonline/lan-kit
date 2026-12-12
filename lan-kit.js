@@ -24,7 +24,7 @@
  */
 (function (root) {
   "use strict";
-  var Lan = { version: "1.1.0" };
+  var Lan = { version: "1.2.0" };
 
   function base(url) { return String(url || "").replace(/\/+$/, ""); }
   function safeParse(s) { try { return JSON.parse(s); } catch (e) { return s; } }
@@ -59,6 +59,26 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body)
         }).then(function (r) { return r.json(); });
+      },
+      /* Send a file to the room. The bytes go to the host once; the room gets a
+         message that names them (`type: "file"`), and anyone can fetch it with
+         fileUrl(id). A File, a Blob or a plain string/ArrayBuffer all work, because
+         an app should not have to know which one it is holding. */
+      sendFile: function (file, meta) {
+        var name = (meta && meta.name) || (file && file.name) || "file";
+        var type = (meta && meta.type) || (file && file.type) || "application/octet-stream";
+        var body = file && typeof file.arrayBuffer === "function" ? file
+                 : new Blob([file == null ? "" : file], { type: type });
+        var headers = { "Content-Type": type, "X-File-Name": encodeURIComponent(name) };
+        if (pin) headers["X-Room-Pin"] = pin;
+        return fetch(url + "/file" + (board ? "?board=" + encodeURIComponent(board) : ""), {
+          method: "POST", headers: headers, body: body
+        }).then(function (r) { return r.json(); });
+      },
+      /* Where a client fetches a file the room was told about. */
+      fileUrl: function (id) { return url + "/file/" + encodeURIComponent(id); },
+      files: function () {
+        return fetch(url + "/files").then(function (r) { return r.json(); });
       },
       close: function () { try { es.close(); } catch (e) {} }
     };
