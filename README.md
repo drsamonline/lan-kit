@@ -2,7 +2,7 @@
 
 <!-- visual:start -->
 <p align="center">
-  <img src="assets/readme/card.svg" alt="lan-kit — The shared LAN core: a local room with a real-time channel over Server-Sent Events and POST." width="100%">
+  <img src="assets/readme/card.svg" alt="lan-kit: The shared LAN core: a local room with a real-time channel over Server-Sent Events and POST." width="100%">
 </p>
 <!-- visual:end -->
 
